@@ -38,3 +38,8 @@ Importe o repositório como aplicação Express e use Node.js 24. Configure as v
 - Uma participação por WhatsApp é aplicada às duas lojas. Quando o estoque local acaba, o formulário continua disponível para inscrição só no voucher.
 - Às 12h de Portugal continental do dia configurado, as inscrições encerram e a equipa pode iniciar manualmente o sorteio. Cada inscrição tem a mesma probabilidade de vencer. O resultado é guardado e permanece visível se a tela for recarregada.
 - O ecrã do sorteio revela o nome. Consulte o WhatsApp no painel para contactar o vencedor manualmente.
+
+Para rever o visual na Vercel antes do lançamento, defina `ROLETA_DEMO=1` e
+`ADMIN_PASSWORD`. A roleta simula o giro sem pedir dados pessoais. O painel
+mostra o estoque inicial e o sorteio oficial fica indisponível. Remova
+`ROLETA_DEMO` e configure `DATABASE_URL` antes de abrir inscrições reais.

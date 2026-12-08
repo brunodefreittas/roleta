@@ -29,7 +29,8 @@ export function createApp({
   database,
   drawAt = drawDate,
   password = process.env.ADMIN_PASSWORD ?? (production || process.env.DATABASE_URL ? '' : 'demo-roleta-local'),
-  secureCookie = production
+  secureCookie = production,
+  demo = process.env.ROLETA_DEMO === '1'
 } = {}) {
   const app = express();
   let db = database;
@@ -45,6 +46,11 @@ export function createApp({
     );
     return rows.map(({ prize }) => catalog.get(prize));
   };
+
+  const demoStock = prizes.flatMap(([prize, , , first, second]) => [
+    { shop: 1, prize, initial: first, remaining: first },
+    { shop: 2, prize, initial: second, remaining: second }
+  ]);
 
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -66,12 +72,14 @@ export function createApp({
   app.get('/api/lojas/:shop', async (req, res) => {
     const shop = Number(req.params.shop);
     if (![1, 2].includes(shop)) return res.sendStatus(404);
-    res.json({ shop, prizes: await inventory(getDb(), shop), drawAt: date(), closed: closed(), consent });
+    const options = demo ? [...catalog.values()] : await inventory(getDb(), shop);
+    res.json({ shop, prizes: options, drawAt: date(), closed: !demo && closed(), consent, demo });
   });
 
   app.post('/api/lojas/:shop/participar', async (req, res) => {
     const shop = Number(req.params.shop);
     if (![1, 2].includes(shop)) return res.sendStatus(404);
+    if (demo) return res.status(403).json({ error: 'A demonstração não regista participações.' });
     const { name, phone, accepted, requestId } = req.body ?? {};
     const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
     const cleanPhone = normalizePhone(phone);
@@ -132,6 +140,9 @@ export function createApp({
   app.post('/api/admin/logout', (req, res) => res.set('Set-Cookie', cookie('', 0)).json({ ok: true }));
 
   app.get('/api/admin/painel', async (req, res) => {
+    if (demo) return res.json({
+      demo, participants: [], stock: demoStock, catalog: [...catalog.values()], drawAt: date()
+    });
     const { participants, stock, winner } = await getDb().transaction(async tx => {
       await tx.query('SELECT singleton FROM campaign WHERE singleton FOR SHARE');
       const participants = (await tx.query(
@@ -148,11 +159,13 @@ export function createApp({
 
   const drawInfo = 'SELECT name, drawn_at FROM campaign LEFT JOIN participants ON phone=winner_phone WHERE singleton';
   app.get('/api/admin/sorteio', async (req, res) => {
+    if (demo) return res.json({ demo, winner: null, drawAt: date(), ready: false });
     const { rows: [result] } = await getDb().query(drawInfo);
     res.json({ winner: result.name, drawAt: date(), ready: closed() });
   });
 
   app.post('/api/admin/sorteio', async (req, res) => {
+    if (demo) return res.status(403).json({ error: 'O sorteio oficial está indisponível na demonstração.' });
     if (!closed()) return res.status(409).json({ error: 'O sorteio ainda não está disponível.' });
     const result = await getDb().transaction(async tx => {
       await tx.query('SELECT singleton FROM campaign WHERE singleton FOR UPDATE');

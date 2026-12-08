@@ -1,3 +1,14 @@
+function loadArtwork(image, source, fallback) {
+  image.addEventListener('load', () => {
+    image.hidden = false;
+    if (fallback) fallback.hidden = true;
+  }, { once: true });
+  image.src = source;
+}
+
+loadArtwork(document.querySelector('#brand-logo'), '/marca/linha-optica.png', document.querySelector('#brand-name'));
+loadArtwork(document.querySelector('#anniversary-seal'), '/marca/selo-21-anos.png');
+
 const app = document.querySelector('#app');
 const path = location.pathname.replace(/\/$/, '') || '/';
 const shop = path === '/loja-2' ? 2 : 1;
@@ -120,6 +131,31 @@ async function storePage() {
   }
 
   display(initial);
+  if (initial.demo) {
+    form.innerHTML = '<button type="submit" class="primary full">✦ Girar a roleta de demonstração</button>' +
+      '<p class="fine">Demonstração para revisão. Nenhuma participação é registada.</p>';
+    const demoButton = form.querySelector('button');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (demoButton.disabled) return;
+      demoButton.disabled = true;
+      const index = Math.floor(Math.random() * initial.prizes.length);
+      const prize = initial.prizes[index];
+      if (!reducedMotion.matches) {
+        const angle = 360 * (index + .5) / initial.prizes.length;
+        canvas.style.transform = 'rotate(' + (1800 - angle) + 'deg)';
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+      resultBox.hidden = false;
+      app.querySelector('#entry').hidden = true;
+      resultBox.innerHTML = '<div class="result-icon" aria-hidden="true">' + prize.icon + '</div>' +
+        '<h2 tabindex="-1">' + escape(prize.name) + '</h2><p class="lede">Resultado de demonstração.</p>' +
+        '<button class="secondary" type="button">Voltar ao início</button>';
+      resultBox.querySelector('button').onclick = () => location.reload();
+      resultBox.querySelector('h2').focus();
+    };
+    return;
+  }
   const refresh = setInterval(async () => {
     if (busy || completed) return;
     try {
@@ -268,6 +304,11 @@ async function drawPage() {
     button.hidden = true;
   }
   if (data.winner) return reveal(data.winner);
+  if (data.demo) {
+    button.disabled = true;
+    message.textContent = 'Demonstração. O sorteio oficial está indisponível.';
+    return;
+  }
   const unlock = () => { button.disabled = Date.now() < new Date(data.drawAt).getTime(); };
   unlock();
   const clock = setInterval(unlock, 1000);
