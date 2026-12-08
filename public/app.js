@@ -1,14 +1,3 @@
-function loadArtwork(image, source, fallback) {
-  image.addEventListener('load', () => {
-    image.hidden = false;
-    if (fallback) fallback.hidden = true;
-  }, { once: true });
-  image.src = source;
-}
-
-loadArtwork(document.querySelector('#brand-logo'), '/marca/linha-optica.png', document.querySelector('#brand-name'));
-loadArtwork(document.querySelector('#anniversary-seal'), '/marca/selo-21-anos.png');
-
 const app = document.querySelector('#app');
 const path = location.pathname.replace(/\/$/, '') || '/';
 const shop = path === '/loja-2' ? 2 : 1;
@@ -31,7 +20,13 @@ async function api(url, data) {
   return result;
 }
 
-function wheel(canvas, options) {
+const photoUrl = id => '/brindes/' + encodeURIComponent(id) + '.webp';
+
+function prizePhoto(prize, className) {
+  return `<img class="${className}" src="${photoUrl(prize.id)}" alt="" width="160" height="160">`;
+}
+
+function wheel(canvas, options, photos) {
   const context = canvas.getContext('2d');
   const center = 400;
   const radius = 387;
@@ -43,7 +38,8 @@ function wheel(canvas, options) {
   context.arc(center, center, 400, 0, Math.PI * 2);
   context.fill();
 
-  options.forEach(({ icon }, index) => {
+  const photoRadius = Math.min(53, 260 * Math.sin(Math.min(arc / 2, Math.PI / 2)));
+  options.forEach(({ id, icon }, index) => {
     const start = index * arc - Math.PI / 2;
     context.beginPath();
     context.moveTo(center, center);
@@ -56,10 +52,27 @@ function wheel(canvas, options) {
     context.stroke();
 
     const angle = start + arc / 2;
-    context.font = '48px sans-serif';
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.fillText(icon, center + Math.cos(angle) * 292, center + Math.sin(angle) * 292);
+    const x = center + Math.cos(angle) * 292;
+    const y = center + Math.sin(angle) * 292;
+    const photo = photos.get(id);
+    if (photo?.complete && photo.naturalWidth) {
+      context.save();
+      context.beginPath();
+      context.arc(x, y, photoRadius, 0, Math.PI * 2);
+      context.clip();
+      context.fillStyle = '#fff';
+      context.fillRect(x - photoRadius, y - photoRadius, photoRadius * 2, photoRadius * 2);
+      const scale = photoRadius * 1.7 / Math.max(photo.naturalWidth, photo.naturalHeight);
+      const width = photo.naturalWidth * scale;
+      const height = photo.naturalHeight * scale;
+      context.drawImage(photo, x - width / 2, y - height / 2, width, height);
+      context.restore();
+    } else {
+      context.font = '48px sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(icon, x, y);
+    }
   });
 
   for (let index = 0; index < 48; index++) {
@@ -83,7 +96,7 @@ async function storePage() {
         </div>
         <div class="empty-display" hidden aria-hidden="true">150 €</div>
         <p class="hero-note"></p>
-        <details class="available"><summary>Ver brindes disponíveis</summary><p></p></details>
+        <details class="available"><summary>Ver fotos dos brindes disponíveis</summary><ul class="prize-gallery"></ul></details>
       </section>
       <section class="card">
         <span class="shop">Loja ${shop}</span>
@@ -108,6 +121,9 @@ async function storePage() {
   const canvas = app.querySelector('canvas');
   const message = app.querySelector('.message');
   const resultBox = app.querySelector('.result');
+  const gallery = app.querySelector('.prize-gallery');
+  const photos = new Map();
+  let wheelOptions = [];
   let busy = false;
   let completed = false;
   let retry;
@@ -119,8 +135,13 @@ async function storePage() {
     app.querySelector('.hero-note').textContent = hasPrizes ?
       'Uma volta, um brinde e a oportunidade de ganhar 150 €.' : 'Os brindes desta loja esgotaram.';
     app.querySelector('.available').hidden = !hasPrizes;
-    app.querySelector('.available p').textContent = prizes.map(({ name }) => name).join(' · ');
-    if (hasPrizes) wheel(canvas, prizes);
+    if (prizes.map(item => item.id).join(',') !== wheelOptions.map(item => item.id).join(',')) {
+      gallery.innerHTML = prizes.map(prize =>
+        `<li>${prizePhoto(prize, 'gallery-photo')}<span>${escape(prize.name)}</span></li>`
+      ).join('');
+    }
+    wheelOptions = prizes;
+    if (hasPrizes) wheel(canvas, wheelOptions, photos);
     form.hidden = closed;
     if (closed) message.textContent = 'As inscrições estão encerradas.';
     else if (!hasPrizes) {
@@ -131,6 +152,14 @@ async function storePage() {
   }
 
   display(initial);
+  Promise.all(initial.prizes.map(async ({ id }) => {
+    const photo = new Image();
+    photo.src = photoUrl(id);
+    photos.set(id, photo);
+    await photo.decode().catch(() => {});
+  })).then(() => {
+    if (wheelOptions.length) wheel(canvas, wheelOptions, photos);
+  });
   if (initial.demo) {
     form.innerHTML = '<button type="submit" class="primary full">✦ Girar a roleta de demonstração</button>' +
       '<p class="fine">Demonstração para revisão. Nenhuma participação é registada.</p>';
@@ -148,7 +177,7 @@ async function storePage() {
       }
       resultBox.hidden = false;
       app.querySelector('#entry').hidden = true;
-      resultBox.innerHTML = '<div class="result-icon" aria-hidden="true">' + prize.icon + '</div>' +
+      resultBox.innerHTML = prizePhoto(prize, 'result-photo') +
         '<h2 tabindex="-1">' + escape(prize.name) + '</h2><p class="lede">Resultado de demonstração.</p>' +
         '<button class="secondary" type="button">Voltar ao início</button>';
       resultBox.querySelector('button').onclick = () => location.reload();
@@ -191,7 +220,7 @@ async function storePage() {
       app.querySelector('#entry').hidden = true;
       resultBox.hidden = false;
       resultBox.innerHTML = `
-        <div class="result-icon" aria-hidden="true">${result.prize?.icon ?? '🎟️'}</div>
+        ${result.prize ? prizePhoto(result.prize, 'result-photo') : '<div class="result-icon" aria-hidden="true">🎟️</div>'}
         <h2 tabindex="-1">${result.prize ? 'Parabéns!' : 'Inscrição confirmada!'}</h2>
         ${result.prize ? '<p class="lede">O seu brinde é <strong>' + escape(result.prize.name) + '</strong>.</p>' : ''}
         <p class="lede">A sua participação no sorteio do voucher de 150 € ficou registada.</p>
