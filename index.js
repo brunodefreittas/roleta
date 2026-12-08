@@ -190,7 +190,10 @@ export function createApp({
     if (error.status === 400 || error.status === 413) {
       return res.status(error.status).json({ error: 'Dados inválidos ou demasiado extensos.' });
     }
-    console.error('Falha ao processar pedido:', error.code ?? error.message);
+    const knownDetails = ['Tenant or user not found', 'Authentication credentials are invalid',
+      'password authentication failed', 'failed to connect to database'];
+    const detail = knownDetails.find(value => error.message?.toLowerCase().includes(value.toLowerCase()));
+    console.error('Falha ao processar pedido:', error.code ?? error.message, detail ?? '');
     res.status(503).json({ error: 'Serviço temporariamente indisponível. Tente novamente.' });
   });
   return app;
