@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { prizes } from './catalog.js';
 
@@ -23,10 +24,26 @@ export const schema = `
   );
 `;
 
+function postgresPool(url) {
+  const connection = new URL(url);
+  const isSupabase = connection.hostname.endsWith('.pooler.supabase.com') ||
+    connection.hostname.endsWith('.supabase.co');
+  const config = { connectionString: url, max: 3, connectionTimeoutMillis: 5000 };
+  if (isSupabase) {
+    for (const key of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert']) connection.searchParams.delete(key);
+    config.connectionString = connection.toString();
+    config.ssl = {
+      ca: readFileSync(new URL('./supabase/prod-ca-2021.crt', import.meta.url), 'utf8'),
+      rejectUnauthorized: true
+    };
+  }
+  return new pg.Pool(config);
+}
+
 export function openDatabase({ url, directory = '.data', production }) {
   if (production && !url) throw new Error('DATABASE_URL em falta.');
   const local = url ? null : new PGlite(directory);
-  const pool = url ? new pg.Pool({ connectionString: url, max: 3, connectionTimeoutMillis: 5000 }) : null;
+  const pool = url ? postgresPool(url) : null;
 
   async function transaction(work) {
     if (local) return local.transaction(work);
