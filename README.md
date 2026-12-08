@@ -23,7 +23,7 @@ A demonstração local usa PostgreSQL embutido, com os dados guardados em `.data
 
 ## Vercel
 
-Importe o repositório como aplicação Express e use Node.js 24. Configure as variáveis abaixo antes de usar os links com participantes reais. A aplicação cria as tabelas e carrega o estoque inicial no primeiro acesso à base de dados. Use uma base separada para testes e outra para a campanha.
+Importe o repositório como aplicação Express e use Node.js 24. Configure as variáveis abaixo antes de usar os links com participantes reais. Execute `supabase/setup.sql` numa base dedicada antes do primeiro deploy. O script cria o esquema privado `roleta`, ativa RLS e carrega o estoque inicial. A aplicação usa uma role dedicada com acesso ao esquema e às operações necessárias. Use uma base separada para testes e outra para a campanha.
 
 | Variável | Valor |
 | --- | --- |

@@ -2,7 +2,7 @@ import pg from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { prizes } from './catalog.js';
 
-const schema = `
+export const schema = `
   CREATE TABLE IF NOT EXISTS campaign (
     singleton boolean PRIMARY KEY CHECK (singleton),
     winner_phone text, drawn_at timestamptz
@@ -33,6 +33,7 @@ export function openDatabase({ url, directory = '.data', production }) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await client.query('SET LOCAL search_path TO roleta, pg_catalog');
       const result = await work(client);
       await client.query('COMMIT');
       return result;
@@ -46,10 +47,9 @@ export function openDatabase({ url, directory = '.data', production }) {
 
   let initialized;
   function ready() {
+    if (!local) return;
     initialized ??= transaction(async tx => {
-      if (pool) await tx.query('SELECT pg_advisory_xact_lock(593144911)');
-      if (local) await tx.exec(schema);
-      else await tx.query(schema);
+      await tx.exec(schema);
       for (const [id, , , first, second] of prizes) {
         await tx.query(
           'INSERT INTO inventory VALUES (1,$1,$2,$2),(2,$1,$3,$3) ON CONFLICT DO NOTHING',
@@ -66,7 +66,7 @@ export function openDatabase({ url, directory = '.data', production }) {
   return {
     async query(sql, params) {
       await ready();
-      return (local ?? pool).query(sql, params);
+      return local ? local.query(sql, params) : transaction(tx => tx.query(sql, params));
     },
     async transaction(work) {
       await ready();
