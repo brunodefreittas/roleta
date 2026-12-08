@@ -1,0 +1,190 @@
+import express from 'express';
+import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { openDatabase } from './database.js';
+import { consent, prizes } from './catalog.js';
+
+const publicDirectory = fileURLToPath(new URL('./public/', import.meta.url));
+const production = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+const drawDate = new Date(process.env.DRAW_AT ?? '2026-12-23T12:00:00+00:00');
+const catalog = new Map(prizes.map(([id, name, icon]) => [id, { id, name, icon }]));
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizePhone(input) {
+  if (typeof input !== 'string' || !/^\+?[\d\s().-]+$/.test(input)) return null;
+  let digits = input.replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  else if (!input.startsWith('+') && digits.length === 9) digits = '351' + digits;
+  return /^[1-9]\d{7,14}$/.test(digits) ? '+' + digits : null;
+}
+
+function safeEqual(a, b) {
+  const digest = value => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+export function createApp({
+  database,
+  drawAt = drawDate,
+  password = process.env.ADMIN_PASSWORD ?? (production || process.env.DATABASE_URL ? '' : 'demo-roleta-local'),
+  secureCookie = production
+} = {}) {
+  const app = express();
+  let db = database;
+  const getDb = () => db ??= openDatabase({ url: process.env.DATABASE_URL, production });
+  const sign = value => createHmac('sha256', password).update(value).digest('hex');
+  const cookie = (value, lifetime) => 'roleta_admin=' + value +
+    '; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=' + lifetime + (secureCookie ? '; Secure' : '');
+  const date = () => drawAt.toISOString();
+  const closed = () => Date.now() >= drawAt.getTime();
+  const inventory = async (tx, shop) => {
+    const { rows } = await tx.query(
+      'SELECT prize FROM inventory WHERE shop=$1 AND remaining>0 ORDER BY prize', [shop]
+    );
+    return rows.map(({ prize }) => catalog.get(prize));
+  };
+
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    });
+    next();
+  });
+  app.use('/api', express.json({ limit: '8kb' }), (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.method === 'POST' && req.get('X-Roleta-Request') !== '1') {
+      return res.status(403).json({ error: 'Pedido inválido.' });
+    }
+    next();
+  });
+
+  app.get('/api/lojas/:shop', async (req, res) => {
+    const shop = Number(req.params.shop);
+    if (![1, 2].includes(shop)) return res.sendStatus(404);
+    res.json({ shop, prizes: await inventory(getDb(), shop), drawAt: date(), closed: closed(), consent });
+  });
+
+  app.post('/api/lojas/:shop/participar', async (req, res) => {
+    const shop = Number(req.params.shop);
+    if (![1, 2].includes(shop)) return res.sendStatus(404);
+    const { name, phone, accepted, requestId } = req.body ?? {};
+    const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+    const cleanPhone = normalizePhone(phone);
+    if (!cleanName || cleanName.length > 100 || !/\p{L}/u.test(cleanName) ||
+        !cleanPhone || accepted !== true || typeof requestId !== 'string' || !uuidPattern.test(requestId)) {
+      return res.status(400).json({ error: 'Verifique o nome, o número de WhatsApp e o aceite.' });
+    }
+
+    const result = await getDb().transaction(async tx => {
+      const { rows: [campaign] } = await tx.query('SELECT * FROM campaign WHERE singleton FOR UPDATE');
+      const { rows: [existing] } = await tx.query(
+        'SELECT shop, prize, request_id, name FROM participants WHERE phone=$1', [cleanPhone]
+      );
+      const options = await inventory(tx, shop);
+      if (existing) {
+        if (existing.request_id === requestId && existing.shop === shop && existing.name === cleanName) {
+          const prize = catalog.get(existing.prize) ?? null;
+          return { prize, options: prize && !options.some(item => item.id === prize.id) ? [...options, prize] : options, remaining: options };
+        }
+        return { status: 409, error: 'Este WhatsApp já participou na campanha.' };
+      }
+      if (closed() || campaign.drawn_at) return { status: 409, error: 'As inscrições estão encerradas.' };
+      const prize = options.length ? options[randomInt(options.length)] : null;
+      if (prize) {
+        await tx.query('UPDATE inventory SET remaining=remaining-1 WHERE shop=$1 AND prize=$2', [shop, prize.id]);
+      }
+      await tx.query(
+        'INSERT INTO participants (phone,name,shop,prize,consent,request_id) VALUES ($1,$2,$3,$4,$5,$6)',
+        [cleanPhone, cleanName, shop, prize?.id ?? null, consent, requestId]
+      );
+      return { prize, options, remaining: await inventory(tx, shop) };
+    });
+    res.status(result.status ?? 200).json(result);
+  });
+
+  app.post('/api/admin/login', async (req, res) => {
+    if (!password || (secureCookie && password.length < 16)) {
+      return res.status(503).json({ error: 'Configure ADMIN_PASSWORD com pelo menos 16 caracteres.' });
+    }
+    if (typeof req.body?.password !== 'string' || !safeEqual(req.body.password, password)) {
+      await delay(500);
+      return res.status(401).json({ error: 'Palavra-passe incorreta.' });
+    }
+    const lifetime = 8 * 60 * 60;
+    const expires = String(Date.now() + lifetime * 1000);
+    res.set('Set-Cookie', cookie(expires + '.' + sign(expires), lifetime)).json({ ok: true });
+  });
+
+  app.use('/api/admin', (req, res, next) => {
+    const token = req.headers.cookie?.match(/(?:^|; )roleta_admin=([^;]+)/)?.[1] ?? '';
+    const [expires, signature] = token.split('.');
+    if (!password || !signature || !(Number(expires) > Date.now()) || !safeEqual(signature, sign(expires))) {
+      return res.status(401).json({ error: 'Entre no painel para continuar.' });
+    }
+    next();
+  });
+
+  app.post('/api/admin/logout', (req, res) => res.set('Set-Cookie', cookie('', 0)).json({ ok: true }));
+
+  app.get('/api/admin/painel', async (req, res) => {
+    const { participants, stock, winner } = await getDb().transaction(async tx => {
+      await tx.query('SELECT singleton FROM campaign WHERE singleton FOR SHARE');
+      const participants = (await tx.query(
+        'SELECT name,phone,shop,prize,consent,created_at FROM participants ORDER BY created_at DESC'
+      )).rows;
+      const stock = (await tx.query('SELECT * FROM inventory ORDER BY shop, prize')).rows;
+      const [winner] = (await tx.query(
+        'SELECT participants.name, participants.phone, campaign.drawn_at FROM campaign JOIN participants ON phone=winner_phone'
+      )).rows;
+      return { participants, stock, winner };
+    });
+    res.json({ participants, stock, winner, catalog: [...catalog.values()], drawAt: date() });
+  });
+
+  const drawInfo = 'SELECT name, drawn_at FROM campaign LEFT JOIN participants ON phone=winner_phone WHERE singleton';
+  app.get('/api/admin/sorteio', async (req, res) => {
+    const { rows: [result] } = await getDb().query(drawInfo);
+    res.json({ winner: result.name, drawAt: date(), ready: closed() });
+  });
+
+  app.post('/api/admin/sorteio', async (req, res) => {
+    if (!closed()) return res.status(409).json({ error: 'O sorteio ainda não está disponível.' });
+    const result = await getDb().transaction(async tx => {
+      await tx.query('SELECT singleton FROM campaign WHERE singleton FOR UPDATE');
+      const { rows: [previous] } = await tx.query(drawInfo);
+      if (previous.name) return { winner: previous.name };
+      const { rows: eligible } = await tx.query('SELECT name,phone FROM participants ORDER BY phone');
+      if (!eligible.length) return { error: 'Ainda não há participantes elegíveis.' };
+      const selected = eligible[randomInt(eligible.length)];
+      await tx.query('UPDATE campaign SET winner_phone=$1, drawn_at=now() WHERE singleton', [selected.phone]);
+      return { winner: selected.name };
+    });
+    res.status(result.error ? 409 : 200).json(result);
+  });
+
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Pedido desconhecido.' }));
+  for (const route of ['/', '/loja-1', '/loja-2', '/admin', '/admin/sorteio']) {
+    app.get(route, (req, res) => res.sendFile('index.html', { root: publicDirectory }));
+  }
+  app.use(express.static(publicDirectory, { index: false }));
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error.status === 400 || error.status === 413) {
+      return res.status(error.status).json({ error: 'Dados inválidos ou demasiado extensos.' });
+    }
+    console.error('Falha ao processar pedido:', error.code ?? error.message);
+    res.status(503).json({ error: 'Serviço temporariamente indisponível. Tente novamente.' });
+  });
+  return app;
+}
+
+const app = createApp();
+export default app;
+if (!process.env.VERCEL && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0', () => console.log('Roleta disponível.'));
+}
