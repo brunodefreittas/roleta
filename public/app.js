@@ -270,6 +270,12 @@ async function adminPage() {
     if (path === '/admin/sorteio') return await drawPage();
     const data = await api('/api/admin/painel');
     const prize = new Map(data.catalog.map(item => [item.id, item.name]));
+    const assigned = new Map();
+    for (const row of data.participants) {
+      if (!row.prize) continue;
+      const key = row.shop + ':' + row.prize;
+      assigned.set(key, (assigned.get(key) ?? 0) + 1);
+    }
     app.innerHTML = `<div class="admin">
       <section class="card"><span class="shop">Linha Óptica</span><h1>Painel da campanha</h1>
         <div class="actions"><a class="primary" href="/admin/sorteio">Abrir sorteio do voucher</a>
@@ -297,7 +303,7 @@ async function adminPage() {
           when(row.created_at)]), 'Ainda não há inscrições.');
       app.querySelector('#stock').innerHTML = table(['Loja', 'Brinde', 'Inicial', 'Sorteado', 'Disponível'],
         stock.map(row => ['Loja ' + row.shop, prize.get(row.prize) ?? row.prize, row.initial,
-          row.initial - row.remaining, row.remaining]), 'Sem brindes.');
+          assigned.get(row.shop + ':' + row.prize) ?? 0, row.remaining]), 'Sem brindes.');
     }
     filter.onchange = update;
     update();

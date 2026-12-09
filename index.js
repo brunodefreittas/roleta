@@ -1,12 +1,14 @@
 import express from 'express';
 import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openDatabase } from './database.js';
 import { consent, prizes } from './catalog.js';
 
 const publicDirectory = fileURLToPath(new URL('./public/', import.meta.url));
+const pageTemplate = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const production = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
 const drawDate = new Date(process.env.DRAW_AT ?? '2026-12-23T12:00:00+00:00');
 const catalog = new Map(prizes.map(([id, name, icon]) => [id, { id, name, icon }]));
@@ -181,7 +183,17 @@ export function createApp({
   });
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Pedido desconhecido.' }));
-  for (const route of ['/', '/loja-1', '/loja-2', '/admin', '/admin/sorteio']) {
+  for (const shop of [1, 2]) {
+    const title = 'Roleta Loja ' + shop;
+    const page = pageTemplate
+      .replace('<title>Roleta de aniversário · Linha Óptica</title>', `<title>${title} · Linha Óptica</title>`)
+      .replace('<!-- Metadados do atalho -->', `
+        <link rel="manifest" href="/loja-${shop}.webmanifest">
+        <link rel="apple-touch-icon" href="/marca/atalho-192.png">
+        <meta name="apple-mobile-web-app-title" content="${title}">`);
+    app.get('/loja-' + shop, (req, res) => res.type('html').send(page));
+  }
+  for (const route of ['/', '/admin', '/admin/sorteio']) {
     app.get(route, (req, res) => res.sendFile('index.html', { root: publicDirectory }));
   }
   app.use(express.static(publicDirectory, { index: false }));

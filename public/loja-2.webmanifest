@@ -1,0 +1,23 @@
+{
+  "name": "Linha Óptica · Roleta Loja 2",
+  "short_name": "Roleta Loja 2",
+  "id": "/loja-2",
+  "start_url": "/loja-2",
+  "scope": "/loja-2",
+  "display": "standalone",
+  "theme_color": "#f6f7ff",
+  "background_color": "#f6f7ff",
+  "lang": "pt-PT",
+  "icons": [
+    {
+      "src": "/marca/atalho-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/marca/atalho-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
