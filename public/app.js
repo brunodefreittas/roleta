@@ -258,14 +258,16 @@ function login() {
   };
 }
 
-function table(headers, rows, empty) {
+function table(headers, rows, empty, actions) {
   if (!rows.length) return '<p class="lede">' + escape(empty) + '</p>';
   return '<div class="table-wrap"><table><thead><tr>' + headers.map(label => '<th scope="col">' + label + '</th>').join('') +
-    '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(value => '<td>' + escape(value) + '</td>').join('') +
-    '</tr>').join('') + '</tbody></table></div>';
+    (actions ? '<th scope="col">Ações</th>' : '') + '</tr></thead><tbody>' +
+    rows.map((row, index) => '<tr>' + row.map(value => '<td>' + escape(value) + '</td>').join('') +
+      (actions ? '<td>' + actions(index) + '</td>' : '') + '</tr>').join('') +
+    '</tbody></table></div>';
 }
 
-async function adminPage() {
+async function adminPage(selectedShop = '', notice = '') {
   try {
     if (path === '/admin/sorteio') return await drawPage();
     const data = await api('/api/admin/painel');
@@ -280,15 +282,84 @@ async function adminPage() {
       <section class="card"><span class="shop">Linha Óptica</span><h1>Painel da campanha</h1>
         <div class="actions"><a class="primary" href="/admin/sorteio">Abrir sorteio do voucher</a>
         <button class="secondary" id="logout">Sair</button></div>
-        <p class="message" role="alert"></p>
+        <p class="message" role="alert"></p><p class="notice" role="status">${escape(notice)}</p>
         ${data.winner ? '<p>Vencedor do voucher <strong>' + escape(data.winner.name) + '</strong> · ' + escape(data.winner.phone) + '</p>' : ''}
       </section>
       <div class="card"><div class="toolbar"><label for="filter">Filtrar por loja</label>
       <select id="filter"><option value="">Todas as lojas</option><option value="1">Loja 1</option><option value="2">Loja 2</option></select></div>
       <div class="metrics"></div><h2>Participantes</h2><div id="people"></div></div>
       <section class="card"><h2>Estoque de brindes</h2><div id="stock"></div></section>
+      <dialog class="participant-dialog" aria-labelledby="participant-dialog-title"></dialog>
     </div>`;
     const filter = app.querySelector('#filter');
+    filter.value = selectedShop;
+    const peopleTable = app.querySelector('#people');
+    const dialog = app.querySelector('.participant-dialog');
+
+    function openParticipant(person, action) {
+      const editing = action === 'edit';
+      const title = editing ? 'Editar cadastro' : 'Excluir cadastro';
+      dialog.innerHTML = `<form>
+        <h2 id="participant-dialog-title">${title}</h2>
+        ${editing ? `
+          <label class="field">Nome completo<input name="name" maxlength="100" required value="${escape(person.name)}"></label>
+          <label class="field">WhatsApp<input type="tel" name="phone" maxlength="30" required value="${escape(person.phone)}"></label>`
+          : `<p>Ao excluir o cadastro de <strong>${escape(person.name)}</strong>, a pessoa sai da lista do voucher e o número pode participar novamente enquanto a campanha estiver aberta.</p>
+          ${person.prize ? '<label class="check"><input type="checkbox" name="returnPrize">Devolver ao estoque o brinde que ficou na loja</label>' : ''}`}
+        <p class="message" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="secondary cancel-participant" autofocus>Cancelar</button>
+          <button type="submit" class="primary${editing ? '' : ' danger'}">${editing ? 'Guardar alterações' : 'Excluir cadastro'}</button>
+        </div>
+      </form>`;
+      const form = dialog.querySelector('form');
+      const submit = form.querySelector('[type=submit]');
+      const cancel = form.querySelector('.cancel-participant');
+      const errorText = form.querySelector('.message');
+      cancel.onclick = () => dialog.close();
+      dialog.oncancel = event => {
+        if (submit.disabled) event.preventDefault();
+      };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        const values = new FormData(form);
+        submit.disabled = true;
+        cancel.disabled = true;
+        errorText.textContent = '';
+        try {
+          await api('/api/admin/participantes/' + encodeURIComponent(person.id), {
+            action, name: values.get('name'), phone: values.get('phone'), returnPrize: values.has('returnPrize')
+          });
+        } catch (error) {
+          if (error.status === 401) {
+            dialog.close();
+            login();
+            return;
+          }
+          errorText.textContent = error.message || 'Tente novamente.';
+          submit.disabled = false;
+          cancel.disabled = false;
+          return;
+        }
+        dialog.close();
+        try {
+          await adminPage(filter.value, editing ? 'Cadastro atualizado.' : 'Cadastro excluído.');
+        } catch {
+          peopleTable.querySelectorAll('button').forEach(button => { button.disabled = true; });
+          app.querySelector('.message').textContent = 'Alteração guardada. Recarregue o painel para atualizar a lista.';
+        }
+      };
+      dialog.showModal();
+    }
+
+    peopleTable.onclick = event => {
+      const control = event.target.closest('button[data-action]');
+      if (!control) return;
+      const person = data.participants.find(row => row.id === control.dataset.id);
+      if (person) openParticipant(person, control.dataset.action);
+    };
+
     function update() {
       const match = row => !filter.value || Number(filter.value) === row.shop;
       const people = data.participants.filter(match);
@@ -298,9 +369,15 @@ async function adminPage() {
         [people.filter(row => row.prize).length, 'Brindes atribuídos'],
         [stock.reduce((sum, row) => sum + row.remaining, 0), 'Brindes disponíveis']
       ].map(([value, name]) => '<div><strong>' + value + '</strong>' + name + '</div>').join('');
-      app.querySelector('#people').innerHTML = table(['Nome', 'WhatsApp', 'Loja', 'Brinde', 'Aceite registado'],
+      peopleTable.innerHTML = table(['Nome', 'WhatsApp', 'Loja', 'Brinde', 'Aceite registado'],
         people.map(row => [row.name, row.phone, 'Loja ' + row.shop, prize.get(row.prize) ?? 'Só voucher',
-          when(row.created_at)]), 'Ainda não há inscrições.');
+          when(row.created_at)]), 'Ainda não há inscrições.', index => {
+          const person = people[index];
+          const id = escape(person.id);
+          const edit = `<button class="secondary small-action" data-id="${id}" data-action="edit">Editar</button>`;
+          const remove = `<button class="secondary small-action remove-action" data-id="${id}" data-action="delete">Excluir</button>`;
+          return `<div class="actions">${edit}${person.phone === data.winner?.phone ? '' : remove}</div>`;
+        });
       app.querySelector('#stock').innerHTML = table(['Loja', 'Brinde', 'Inicial', 'Sorteado', 'Disponível'],
         stock.map(row => ['Loja ' + row.shop, prize.get(row.prize) ?? row.prize, row.initial,
           assigned.get(row.shop + ':' + row.prize) ?? 0, row.remaining]), 'Sem brindes.');

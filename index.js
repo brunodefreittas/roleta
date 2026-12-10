@@ -14,6 +14,11 @@ const drawDate = new Date(process.env.DRAW_AT ?? '2026-12-23T12:00:00+00:00');
 const catalog = new Map(prizes.map(([id, name, icon]) => [id, { id, name, icon }]));
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function normalizeName(input) {
+  const name = typeof input === 'string' ? input.trim().replace(/\s+/g, ' ') : '';
+  return name.length <= 100 && /\p{L}/u.test(name) ? name : null;
+}
+
 function normalizePhone(input) {
   if (typeof input !== 'string' || !/^\+?[\d\s().-]+$/.test(input)) return null;
   let digits = input.replace(/\D/g, '');
@@ -83,10 +88,9 @@ export function createApp({
     if (![1, 2].includes(shop)) return res.sendStatus(404);
     if (demo) return res.status(403).json({ error: 'A demonstração não regista participações.' });
     const { name, phone, accepted, requestId } = req.body ?? {};
-    const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+    const cleanName = normalizeName(name);
     const cleanPhone = normalizePhone(phone);
-    if (!cleanName || cleanName.length > 100 || !/\p{L}/u.test(cleanName) ||
-        !cleanPhone || accepted !== true || typeof requestId !== 'string' || !uuidPattern.test(requestId)) {
+    if (!cleanName || !cleanPhone || accepted !== true || typeof requestId !== 'string' || !uuidPattern.test(requestId)) {
       return res.status(400).json({ error: 'Verifique o nome, o número de WhatsApp e o aceite.' });
     }
 
@@ -148,7 +152,7 @@ export function createApp({
     const { participants, stock, winner } = await getDb().transaction(async tx => {
       await tx.query('SELECT singleton FROM campaign WHERE singleton FOR SHARE');
       const participants = (await tx.query(
-        'SELECT name,phone,shop,prize,consent,created_at FROM participants ORDER BY created_at DESC'
+        'SELECT request_id AS id,name,phone,shop,prize,consent,created_at FROM participants ORDER BY created_at DESC'
       )).rows;
       const stock = (await tx.query('SELECT * FROM inventory ORDER BY shop, prize')).rows;
       const [winner] = (await tx.query(
@@ -157,6 +161,53 @@ export function createApp({
       return { participants, stock, winner };
     });
     res.json({ participants, stock, winner, catalog: [...catalog.values()], drawAt: date() });
+  });
+
+  app.post('/api/admin/participantes/:id', async (req, res) => {
+    if (demo) return res.status(403).json({ error: 'A demonstração não altera cadastros.' });
+    const { id } = req.params;
+    const { action, name, phone, returnPrize } = req.body ?? {};
+    if (!uuidPattern.test(id) || !['edit', 'delete'].includes(action)) {
+      return res.status(400).json({ error: 'Pedido inválido.' });
+    }
+    const cleanName = normalizeName(name);
+    const cleanPhone = normalizePhone(phone);
+    if (action === 'edit' && (!cleanName || !cleanPhone)) {
+      return res.status(400).json({ error: 'Verifique o nome e o número de WhatsApp.' });
+    }
+
+    const result = await getDb().transaction(async tx => {
+      const { rows: [campaign] } = await tx.query('SELECT winner_phone FROM campaign WHERE singleton FOR UPDATE');
+      const { rows: [person] } = await tx.query(
+        'SELECT phone, shop, prize FROM participants WHERE request_id=$1', [id]
+      );
+      if (!person) return { status: 404, error: 'Este cadastro já não existe.' };
+      const isWinner = campaign.winner_phone === person.phone;
+
+      if (action === 'edit') {
+        const { rows: [duplicate] } = await tx.query(
+          'SELECT 1 FROM participants WHERE phone=$1 AND request_id<>$2', [cleanPhone, id]
+        );
+        if (duplicate) return { status: 409, error: 'Este WhatsApp já pertence a outro cadastro.' };
+        await tx.query('UPDATE participants SET name=$1, phone=$2 WHERE request_id=$3', [cleanName, cleanPhone, id]);
+        if (isWinner && cleanPhone !== person.phone) {
+          await tx.query('UPDATE campaign SET winner_phone=$1 WHERE singleton', [cleanPhone]);
+        }
+        return { ok: true };
+      }
+
+      if (isWinner) return { status: 409, error: 'O sorteio do voucher já foi realizado. Edite o cadastro do vencedor para corrigir os dados.' };
+      if (returnPrize === true && person.prize) {
+        const { rows: [restored] } = await tx.query(
+          'UPDATE inventory SET remaining=remaining+1 WHERE shop=$1 AND prize=$2 AND remaining<initial RETURNING prize',
+          [person.shop, person.prize]
+        );
+        if (!restored) return { status: 409, error: 'O estoque deste brinde já está no limite inicial.' };
+      }
+      await tx.query('DELETE FROM participants WHERE request_id=$1', [id]);
+      return { ok: true };
+    });
+    res.status(result.status ?? 200).json(result);
   });
 
   const drawInfo = 'SELECT name, drawn_at FROM campaign LEFT JOIN participants ON phone=winner_phone WHERE singleton';

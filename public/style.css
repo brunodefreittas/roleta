@@ -10,3 +10,9 @@
 .prize-gallery li{min-width:0;padding:6px;border-radius:10px;background:#ffffff1a;display:grid;align-content:start;gap:5px;font-size:12px;line-height:1.25;color:#fff;overflow-wrap:anywhere}
 .gallery-photo{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:contain;background:#fff;border-radius:6px}
 .result-photo{display:block;width:min(100%,220px);height:auto;aspect-ratio:1;object-fit:contain;border:1px solid var(--line);border-radius:16px;margin:0 0 16px}
+.participant-dialog{width:min(430px,calc(100% - 28px));border:1px solid var(--line);border-radius:16px;padding:24px;color:var(--text);box-shadow:0 12px 50px #18183635}
+.participant-dialog::backdrop{background:#12183788}
+.participant-dialog .actions{margin-top:16px;justify-content:flex-end}
+.danger{background:#9e1d44;border-color:#9e1d44}.danger:hover{background:#7d1636}
+.small-action{min-height:44px;padding:7px 10px}.remove-action{color:#9e1d44}
+.notice{color:#1b6557;margin:12px 0 0}.notice:empty{display:none}

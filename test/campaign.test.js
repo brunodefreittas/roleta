@@ -28,7 +28,9 @@ test('campanha partilhada: estoque, duplicados, inscrição e sorteio', async t 
   }
   const participant = (name, phone) => ({ name, phone, accepted: true, requestId: randomUUID() });
   const enter = (shop, body) => call('/api/lojas/' + shop + '/participar', body);
+  const manage = (id, body) => call('/api/admin/participantes/' + id, body);
   assert.equal((await call('/api/admin/painel')).status, 401);
+  assert.equal((await manage(randomUUID(), { action: 'delete' })).status, 401);
   assert.equal((await call('/api/lojas/1')).data.prizes.length, 19);
   const login = await call('/api/admin/login', { password: 'testing-password' });
   assert.equal(login.status, 200);
@@ -55,14 +57,36 @@ test('campanha partilhada: estoque, duplicados, inscrição e sorteio', async t 
   const carla = participant('Carla', '934567890');
   const concurrent = await Promise.all([enter(1, carla), enter(2, carla)]);
   assert.deepEqual(concurrent.map(item => item.status).sort(), [200, 409]);
+  const anaId = a.requestId;
+  assert.equal((await manage(anaId, { action: 'edit', name: 'Ana', phone: b.phone })).status, 409);
+  assert.equal((await manage(anaId, { action: 'edit', name: 'Ana Silva', phone: '901234567' })).status, 200);
+  assert.equal((await enter(2, participant('Duplicado', '+351901234567'))).status, 409);
+  const adminPanel = (await call('/api/admin/painel')).data;
+  const edited = adminPanel.participants.find(row => row.id === anaId);
+  assert.equal(edited.name, 'Ana Silva');
+  assert.equal(edited.prize, candidates[0].data.prize?.id ?? null);
+  const oldPhone = participant('Cadastro temporário', '912345678');
+  assert.equal((await enter(2, oldPhone)).status, 200);
+  assert.equal((await manage(oldPhone.requestId, { action: 'delete', returnPrize: true })).status, 200);
+  assert.equal((await manage(oldPhone.requestId, { action: 'delete', returnPrize: true })).status, 404);
+  const updated = (await call('/api/admin/painel')).data;
+  assert.deepEqual(updated.stock, adminPanel.stock);
+  assert.equal(updated.participants.length, 3);
+
   drawAt.setTime(Date.now() - 1000);
   assert.equal((await enter(2, participant('Diana', '945678901'))).status, 409);
   const draws = await Promise.all([call('/api/admin/sorteio', {}), call('/api/admin/sorteio', {})]);
-  assert.ok(['Ana', 'Bruno', 'Carla'].includes(draws[0].data.winner));
+  assert.ok(['Ana Silva', 'Bruno', 'Carla'].includes(draws[0].data.winner));
   assert.deepEqual(draws[0].data, draws[1].data);
   assert.deepEqual(Object.keys(draws[0].data), ['winner']);
   const panel = await call('/api/admin/painel');
   assert.equal(panel.data.participants.length, 3);
   assert.equal(panel.data.winner.name, draws[0].data.winner);
   assert.match(panel.data.winner.phone, /^\+351/);
+  const winner = panel.data.participants.find(row => row.phone === panel.data.winner.phone);
+  assert.equal((await manage(winner.id, { action: 'delete' })).status, 409);
+  assert.equal((await manage(winner.id, { action: 'edit', name: 'Nome corrigido', phone: '902345678' })).status, 200);
+  const winnerAfterEdit = await call('/api/admin/sorteio');
+  assert.equal(winnerAfterEdit.data.winner, 'Nome corrigido');
+  assert.ok(!('phone' in winnerAfterEdit.data));
 });
