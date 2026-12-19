@@ -103,7 +103,7 @@ async function storePage() {
         <div id="entry">
           <h1>Gire a roleta.<br><em>Ganhe um brinde.</em></h1>
           <p class="lede">Celebre os 21 anos da Linha Óptica e participe também no sorteio de um voucher.</p>
-          <div class="voucher"><span class="voucher-icon" aria-hidden="true">€</span><div><strong>Voucher de 150 €</strong><small>${escape(when(initial.drawAt))}</small></div></div>
+          <div class="voucher"><span class="voucher-icon" aria-hidden="true">€</span><div><strong>Voucher de 150 €</strong><small>Sorteio a partir de ${escape(when(initial.drawAt))}</small></div></div>
           <form>
             <label class="field">Nome completo<input name="name" autocomplete="name" maxlength="100" placeholder="O seu nome" required></label>
             <label class="field">WhatsApp<input type="tel" name="phone" autocomplete="tel" maxlength="30" placeholder="+351 912 345 678" required></label>
@@ -289,6 +289,10 @@ async function adminPage(selectedShop = '', notice = '') {
       <select id="filter"><option value="">Todas as lojas</option><option value="1">Loja 1</option><option value="2">Loja 2</option></select></div>
       <div class="metrics"></div><h2>Participantes</h2><div id="people"></div></div>
       <section class="card"><h2>Estoque de brindes</h2><div id="stock"></div></section>
+      ${data.invalidatedDraws?.length ? `<section class="card"><h2>Resultados invalidados do voucher</h2>
+        ${table(['Nome', 'Motivo', 'Invalidado em'], data.invalidatedDraws.map(
+          result => [result.name, result.reason, when(result.invalidatedAt)]
+        ), '')}</section>` : ''}
       <dialog class="participant-dialog" aria-labelledby="participant-dialog-title"></dialog>
     </div>`;
     const filter = app.querySelector('#filter');
@@ -403,36 +407,96 @@ async function drawPage() {
   app.innerHTML = `<div class="admin"><section class="card draw-screen"><div>
     <span class="hero-title">✦ &nbsp; VOUCHER DE 150 €</span>
     <h1 aria-live="polite">Sorteio de aniversário</h1>
-    <p class="lede">${escape(when(data.drawAt))}</p>
-    <button class="primary">Iniciar sorteio</button>
+    <p class="lede">Disponível a partir de ${escape(when(data.drawAt))}</p>
+    <button class="primary" id="start-draw">Iniciar sorteio</button>
     <p class="message" role="alert"></p>
-    </div></section><a class="secondary" href="/admin">Voltar ao painel</a></div>`;
+    </div></section>
+    <div class="actions">
+      <a class="secondary" href="/admin">Voltar ao painel</a>
+      <button class="secondary" id="replace-draw" hidden>Invalidar e sortear novamente</button>
+    </div>
+    <dialog class="participant-dialog" aria-labelledby="replace-draw-title"><form>
+      <h2 id="replace-draw-title">Sortear outro vencedor</h2>
+      <p>Indique por que o nome sorteado não é elegível. O resultado anterior fica no histórico e a pessoa é excluída dos próximos sorteios deste voucher.</p>
+      <label class="field">Motivo<input name="reason" maxlength="240" required></label>
+      <p class="message" role="alert"></p>
+      <div class="actions">
+        <button class="secondary" type="button" id="cancel-replacement">Cancelar</button>
+        <button class="primary danger" type="submit">Confirmar e sortear</button>
+      </div>
+    </form></dialog>
+    </div>`;
   const title = app.querySelector('h1');
-  const button = app.querySelector('button');
-  const message = app.querySelector('.message');
-  function reveal(name) {
-    title.textContent = name;
+  const start = app.querySelector('#start-draw');
+  const replace = app.querySelector('#replace-draw');
+  const message = app.querySelector('.draw-screen .message');
+  const dialog = app.querySelector('dialog');
+  const form = dialog.querySelector('form');
+  const cancel = form.querySelector('#cancel-replacement');
+  const submit = form.querySelector('[type=submit]');
+  const dialogMessage = form.querySelector('.message');
+  let winnerId = data.winnerId;
+  let clock;
+
+  function reveal(result) {
+    winnerId = result.winnerId;
+    title.textContent = result.winner;
     app.querySelector('.lede').textContent = 'Vencedor do voucher Linha Óptica';
-    button.hidden = true;
+    start.hidden = true;
+    replace.hidden = false;
   }
-  if (data.winner) return reveal(data.winner);
+
+  async function runDraw(body) {
+    const result = await api('/api/admin/sorteio', body);
+    if (dialog.open) dialog.close();
+    start.hidden = true;
+    replace.hidden = true;
+    title.textContent = 'A sortear…';
+    if (!reducedMotion.matches) await new Promise(resolve => setTimeout(resolve, 1550));
+    reveal(result);
+  }
+
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => {
+    if (submit.disabled) event.preventDefault();
+  };
+  replace.onclick = () => {
+    form.reset();
+    dialogMessage.textContent = '';
+    dialog.showModal();
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    cancel.disabled = true;
+    dialogMessage.textContent = '';
+    try {
+      await runDraw({ replaceWinnerId: winnerId, reason: new FormData(form).get('reason') });
+    } catch (error) {
+      dialogMessage.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+      cancel.disabled = false;
+    }
+  };
+
+  if (data.winner) return reveal(data);
   if (data.demo) {
-    button.disabled = true;
+    start.disabled = true;
     message.textContent = 'Demonstração. O sorteio oficial está indisponível.';
     return;
   }
-  const unlock = () => { button.disabled = Date.now() < new Date(data.drawAt).getTime(); };
+  const unlock = () => {
+    start.disabled = Date.now() < new Date(data.drawAt).getTime();
+    if (!start.disabled) clearInterval(clock);
+  };
+  clock = setInterval(unlock, 1000);
   unlock();
-  const clock = setInterval(unlock, 1000);
-  button.onclick = async () => {
-    clearInterval(clock);
-    button.disabled = true;
+  start.onclick = async () => {
+    start.disabled = true;
     message.textContent = '';
     try {
-      const result = await api('/api/admin/sorteio', {});
-      title.textContent = 'A sortear…';
-      if (!reducedMotion.matches) await new Promise(resolve => setTimeout(resolve, 1550));
-      reveal(result.winner);
+      await runDraw({});
     } catch (error) {
       message.textContent = error.message;
       unlock();

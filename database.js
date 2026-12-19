@@ -8,6 +8,7 @@ export const schema = `
     singleton boolean PRIMARY KEY CHECK (singleton),
     winner_phone text, drawn_at timestamptz
   );
+  ALTER TABLE campaign ADD COLUMN IF NOT EXISTS invalidated_draws jsonb NOT NULL DEFAULT '[]'::jsonb;
   INSERT INTO campaign (singleton) VALUES (true) ON CONFLICT DO NOTHING;
   CREATE TABLE IF NOT EXISTS inventory (
     shop integer NOT NULL CHECK (shop IN (1, 2)),

@@ -29,7 +29,7 @@ Importe o repositório como aplicação Express e use Node.js 24. Configure as v
 | --- | --- |
 | `DATABASE_URL` | URL PostgreSQL com TLS e pool de ligações |
 | `ADMIN_PASSWORD` | Palavra-passe forte, com pelo menos 16 caracteres |
-| `DRAW_AT` | Data e hora ISO com fuso. Por defeito, `2026-12-23T12:00:00+00:00` |
+| `DRAW_AT` | Data e hora ISO com fuso. Por defeito, `2026-12-20T00:00:00+00:00` |
 
 ## Operação
 

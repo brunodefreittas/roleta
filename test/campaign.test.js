@@ -78,7 +78,7 @@ test('campanha partilhada: estoque, duplicados, inscrição e sorteio', async t 
   const draws = await Promise.all([call('/api/admin/sorteio', {}), call('/api/admin/sorteio', {})]);
   assert.ok(['Ana Silva', 'Bruno', 'Carla'].includes(draws[0].data.winner));
   assert.deepEqual(draws[0].data, draws[1].data);
-  assert.deepEqual(Object.keys(draws[0].data), ['winner']);
+  assert.deepEqual(Object.keys(draws[0].data), ['winner', 'winnerId']);
   const panel = await call('/api/admin/painel');
   assert.equal(panel.data.participants.length, 3);
   assert.equal(panel.data.winner.name, draws[0].data.winner);
@@ -89,4 +89,22 @@ test('campanha partilhada: estoque, duplicados, inscrição e sorteio', async t 
   const winnerAfterEdit = await call('/api/admin/sorteio');
   assert.equal(winnerAfterEdit.data.winner, 'Nome corrigido');
   assert.ok(!('phone' in winnerAfterEdit.data));
+
+  const replace = (winnerId, reason) => call('/api/admin/sorteio', { replaceWinnerId: winnerId, reason });
+  assert.equal((await replace(winner.id, '   ')).status, 400);
+  const retry = await Promise.all([replace(winner.id, 'Cadastro inelegível'), replace(winner.id, 'Cadastro inelegível')]);
+  assert.deepEqual(retry.map(response => response.status).sort(), [200, 409]);
+  const second = retry.find(response => response.status === 200).data;
+  assert.notEqual(second.winnerId, winner.id);
+  const third = await replace(second.winnerId, 'Participante fora das condições');
+  assert.equal(third.status, 200);
+  assert.notEqual(third.data.winnerId, second.winnerId);
+  assert.notEqual(third.data.winnerId, winner.id);
+  assert.equal((await replace(third.data.winnerId, 'Tentativa sem candidatos')).status, 409);
+  const finalPanel = (await call('/api/admin/painel')).data;
+  assert.equal(finalPanel.winner.name, third.data.winner);
+  assert.deepEqual(finalPanel.invalidatedDraws.map(item => [item.id, item.reason]), [
+    [winner.id, 'Cadastro inelegível'], [second.winnerId, 'Participante fora das condições']
+  ]);
+  assert.equal(finalPanel.participants.length, 3);
 });

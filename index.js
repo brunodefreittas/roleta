@@ -10,7 +10,7 @@ import { consent, prizes } from './catalog.js';
 const publicDirectory = fileURLToPath(new URL('./public/', import.meta.url));
 const pageTemplate = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const production = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
-const drawDate = new Date(process.env.DRAW_AT ?? '2026-12-23T12:00:00+00:00');
+const drawDate = new Date(process.env.DRAW_AT ?? '2026-12-20T00:00:00+00:00');
 const catalog = new Map(prizes.map(([id, name, icon]) => [id, { id, name, icon }]));
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -149,8 +149,10 @@ export function createApp({
     if (demo) return res.json({
       demo, participants: [], stock: demoStock, catalog: [...catalog.values()], drawAt: date()
     });
-    const { participants, stock, winner } = await getDb().transaction(async tx => {
-      await tx.query('SELECT singleton FROM campaign WHERE singleton FOR SHARE');
+    const { participants, stock, winner, invalidatedDraws } = await getDb().transaction(async tx => {
+      const { rows: [campaign] } = await tx.query(
+        'SELECT invalidated_draws FROM campaign WHERE singleton FOR SHARE'
+      );
       const participants = (await tx.query(
         'SELECT request_id AS id,name,phone,shop,prize,consent,created_at FROM participants ORDER BY created_at DESC'
       )).rows;
@@ -158,9 +160,9 @@ export function createApp({
       const [winner] = (await tx.query(
         'SELECT participants.name, participants.phone, campaign.drawn_at FROM campaign JOIN participants ON phone=winner_phone'
       )).rows;
-      return { participants, stock, winner };
+      return { participants, stock, winner, invalidatedDraws: campaign.invalidated_draws };
     });
-    res.json({ participants, stock, winner, catalog: [...catalog.values()], drawAt: date() });
+    res.json({ participants, stock, winner, invalidatedDraws, catalog: [...catalog.values()], drawAt: date() });
   });
 
   app.post('/api/admin/participantes/:id', async (req, res) => {
@@ -210,25 +212,54 @@ export function createApp({
     res.status(result.status ?? 200).json(result);
   });
 
-  const drawInfo = 'SELECT name, drawn_at FROM campaign LEFT JOIN participants ON phone=winner_phone WHERE singleton';
+  const drawInfo = `
+    SELECT p.name, p.request_id AS winner_id, c.drawn_at, c.invalidated_draws
+    FROM campaign c LEFT JOIN participants p ON p.phone=c.winner_phone WHERE c.singleton
+  `;
   app.get('/api/admin/sorteio', async (req, res) => {
     if (demo) return res.json({ demo, winner: null, drawAt: date(), ready: false });
     const { rows: [result] } = await getDb().query(drawInfo);
-    res.json({ winner: result.name, drawAt: date(), ready: closed() });
+    res.json({ winner: result.name, winnerId: result.winner_id, drawAt: date(), ready: closed() });
   });
 
   app.post('/api/admin/sorteio', async (req, res) => {
     if (demo) return res.status(403).json({ error: 'O sorteio oficial está indisponível na demonstração.' });
-    if (!closed()) return res.status(409).json({ error: 'O sorteio ainda não está disponível.' });
+    if (!closed()) return res.status(409).json({ error: 'O sorteio fica disponível quando as inscrições encerrarem.' });
+    const { replaceWinnerId, reason } = req.body ?? {};
+    const replacement = replaceWinnerId !== undefined;
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+    if (replacement && (typeof replaceWinnerId !== 'string' || !uuidPattern.test(replaceWinnerId) ||
+        !cleanReason || cleanReason.length > 240)) {
+      return res.status(400).json({ error: 'Indique o motivo da invalidação (até 240 caracteres).' });
+    }
+
     const result = await getDb().transaction(async tx => {
       await tx.query('SELECT singleton FROM campaign WHERE singleton FOR UPDATE');
       const { rows: [previous] } = await tx.query(drawInfo);
-      if (previous.name) return { winner: previous.name };
-      const { rows: eligible } = await tx.query('SELECT name,phone FROM participants ORDER BY phone');
-      if (!eligible.length) return { error: 'Ainda não há participantes elegíveis.' };
+      if (!replacement && previous.winner_id) return { winner: previous.name, winnerId: previous.winner_id };
+      if (replacement && previous.winner_id !== replaceWinnerId) {
+        return { error: 'O resultado já mudou. Atualize a página para ver o vencedor registado.' };
+      }
+
+      const history = previous.invalidated_draws;
+      if (replacement) {
+        history.push({ id: previous.winner_id, name: previous.name, drawnAt: previous.drawn_at,
+          reason: cleanReason, invalidatedAt: new Date().toISOString() });
+      }
+      const excluded = new Set(history.map(entry => entry.id));
+      const { rows } = await tx.query('SELECT request_id AS id, name, phone FROM participants ORDER BY phone');
+      const eligible = rows.filter(person => !excluded.has(person.id));
+      if (!eligible.length) return {
+        error: replacement ? 'Não há outros participantes elegíveis. O resultado atual foi mantido.' :
+          'Ainda não há participantes elegíveis.'
+      };
+
       const selected = eligible[randomInt(eligible.length)];
-      await tx.query('UPDATE campaign SET winner_phone=$1, drawn_at=now() WHERE singleton', [selected.phone]);
-      return { winner: selected.name };
+      await tx.query(
+        'UPDATE campaign SET winner_phone=$1, drawn_at=now(), invalidated_draws=$2::jsonb WHERE singleton',
+        [selected.phone, JSON.stringify(history)]
+      );
+      return { winner: selected.name, winnerId: selected.id };
     });
     res.status(result.error ? 409 : 200).json(result);
   });
